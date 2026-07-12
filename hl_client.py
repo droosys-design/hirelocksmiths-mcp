@@ -1,0 +1,163 @@
+"""
+Thin REST client for the HireLocksmiths Agent Lead API.
+
+Kept separate from the MCP server so the URL-building, parameter mapping, and
+response parsing can be unit-tested offline (httpx.MockTransport) with no network.
+
+The API lives in the WordPress plugin `hl-directory` (agent-api.php):
+    GET  {base}/wp-json/hl/v1/agent/search
+    GET  {base}/wp-json/hl/v1/agent/locksmith/{id}
+    POST {base}/wp-json/hl/v1/agent/quote
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any, Optional
+
+import httpx
+
+DEFAULT_BASE = os.environ.get("HL_API_BASE", "https://hirelocksmiths.com").rstrip("/")
+DEFAULT_TIMEOUT = float(os.environ.get("HL_API_TIMEOUT", "15"))
+
+
+class HLApiError(RuntimeError):
+    """Raised when the API returns a non-2xx response."""
+
+    def __init__(self, status: int, payload: Any):
+        self.status = status
+        self.payload = payload
+        super().__init__(f"HireLocksmiths API error {status}: {payload}")
+
+
+class HLClient:
+    """Synchronous client for the Agent Lead API."""
+
+    def __init__(
+        self,
+        base_url: str = DEFAULT_BASE,
+        timeout: float = DEFAULT_TIMEOUT,
+        transport: Optional[httpx.BaseTransport] = None,
+        user_agent: str = "hirelocksmiths-mcp/1.0",
+    ):
+        self.base_url = base_url.rstrip("/")
+        self._prefix = f"{self.base_url}/wp-json/hl/v1/agent"
+        self._client = httpx.Client(
+            timeout=timeout,
+            transport=transport,
+            headers={"User-Agent": user_agent, "Accept": "application/json"},
+        )
+
+    # -- low level ------------------------------------------------------
+    def _unwrap(self, resp: httpx.Response) -> Any:
+        try:
+            payload = resp.json()
+        except Exception:
+            payload = {"raw": resp.text}
+        if resp.status_code >= 400:
+            raise HLApiError(resp.status_code, payload)
+        return payload
+
+    # -- tools ----------------------------------------------------------
+    def search_locksmiths(
+        self,
+        location: str,
+        service: str = "",
+        urgency: str = "",
+        budget: str = "",
+        limit: int = 5,
+    ) -> dict:
+        """Search vetted locksmiths. `location` is a 5-digit ZIP or a US city name."""
+        params: dict[str, Any] = {"location": location}
+        if service:
+            params["service"] = service
+        if urgency:
+            params["urgency"] = urgency
+        if budget:
+            params["budget"] = budget
+        if limit:
+            params["limit"] = int(limit)
+        resp = self._client.get(f"{self._prefix}/search", params=params)
+        return self._unwrap(resp)
+
+    def get_locksmith(self, locksmith_id: str) -> dict:
+        """Full profile for one locksmith by its public id (e.g. 'l3420')."""
+        resp = self._client.get(f"{self._prefix}/locksmith/{locksmith_id}")
+        return self._unwrap(resp)
+
+    def request_quote(
+        self,
+        locksmith_id: str,
+        name: str = "",
+        phone: str = "",
+        email: str = "",
+        zip: str = "",
+        service: str = "lockout",
+        details: str = "",
+        urgency: str = "",
+        agent: str = "ai-agent",
+    ) -> dict:
+        """Create a lead: ask one locksmith for a quote. Phone OR email required."""
+        body = {
+            "locksmith_id": locksmith_id,
+            "name": name,
+            "phone": phone,
+            "email": email,
+            "zip": zip,
+            "service": service,
+            "details": details,
+            "urgency": urgency,
+            "agent": agent,
+        }
+        resp = self._client.post(f"{self._prefix}/quote", json=body)
+        return self._unwrap(resp)
+
+    def book_job(
+        self,
+        locksmith_id: str,
+        name: str = "",
+        phone: str = "",
+        email: str = "",
+        zip: str = "",
+        service: str = "lockout",
+        preferred_time: str = "",
+        details: str = "",
+        urgency: str = "",
+        agent: str = "ai-agent",
+    ) -> dict:
+        """Create a booking-intent lead (firmer than a quote). Phone OR email required.
+        Still confirmed by the locksmith — not a guaranteed appointment."""
+        body = {
+            "locksmith_id": locksmith_id,
+            "name": name,
+            "phone": phone,
+            "email": email,
+            "zip": zip,
+            "service": service,
+            "preferred_time": preferred_time,
+            "details": details,
+            "urgency": urgency,
+            "agent": agent,
+        }
+        resp = self._client.post(f"{self._prefix}/book", json=body)
+        return self._unwrap(resp)
+
+    def check_availability(self, locksmith_id: str = "", location: str = "") -> dict:
+        """Coverage signal for one provider (locksmith_id) or an area (location).
+        Live availability is confirmed at request_quote, not pre-tracked."""
+        params: dict[str, Any] = {}
+        if locksmith_id:
+            params["id"] = locksmith_id
+        if location:
+            params["location"] = location
+        resp = self._client.get(f"{self._prefix}/availability", params=params)
+        return self._unwrap(resp)
+
+    def get_eta(self, location: str) -> dict:
+        """Coverage/emergency proxy for a location. eta_minutes is null — a live ETA
+        comes from the locksmith after request_quote."""
+        resp = self._client.get(f"{self._prefix}/eta", params={"location": location})
+        return self._unwrap(resp)
+
+    def close(self) -> None:
+        self._client.close()

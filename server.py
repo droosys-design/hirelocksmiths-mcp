@@ -1,0 +1,202 @@
+"""
+HireLocksmiths — MCP server (the "agent front door").
+
+Exposes the Agent Lead API as native MCP tools so Claude, ChatGPT, Gemini, and
+any MCP-capable client can find a vetted locksmith and request a quote.
+
+Tools:
+    search_locksmiths(location, service?, urgency?, budget?, limit?)
+    get_locksmith(locksmith_id)
+    request_quote(locksmith_id, name, phone?, email?, zip?, service?, details?, urgency?)
+
+Run locally (stdio, for Claude Desktop / Claude Code):
+    HL_API_BASE=https://hirelocksmiths.com python server.py
+
+Run as a remote HTTP server (for marketplaces / hosted agents):
+    MCP_TRANSPORT=streamable-http MCP_PORT=8000 python server.py
+
+Configuration (env):
+    HL_API_BASE     base URL of the site (default https://hirelocksmiths.com)
+    MCP_TRANSPORT   "stdio" (default) | "streamable-http" | "sse"
+    MCP_PORT        port for HTTP transports (default 8000)
+"""
+
+from __future__ import annotations
+
+import os
+
+from mcp.server.fastmcp import FastMCP
+
+from hl_client import HLApiError, HLClient
+
+mcp = FastMCP("hirelocksmiths")
+_client = HLClient()
+
+
+def _safe(call, **kwargs) -> dict:
+    try:
+        return call(**kwargs)
+    except HLApiError as e:
+        return {"ok": False, "error": "api_error", "status": e.status, "detail": e.payload}
+    except Exception as e:  # network, parsing, etc.
+        return {"ok": False, "error": "request_failed", "detail": str(e)}
+
+
+@mcp.tool()
+def search_locksmiths(
+    location: str,
+    service: str = "",
+    urgency: str = "",
+    budget: str = "",
+    limit: int = 5,
+) -> dict:
+    """Find vetted, licensed locksmiths near a location.
+
+    Use this first when a user needs a locksmith. Returns a ranked list of
+    human-vetted providers (featured first) with id, name, city, services,
+    rating, verified/featured flags, phone, and a profile URL.
+
+    Args:
+        location: A 5-digit US ZIP code (preferred) or a US city name.
+        service:  Optional job type, e.g. "lockout", "automotive", "residential",
+                  "commercial", "rekey", "install", "safe".
+        urgency:  Optional, e.g. "emergency", "today", "scheduled".
+        budget:   Optional free-text budget hint.
+        limit:    Max results to return (1-20, default 5).
+
+    Note: price and ETA are NOT pre-listed — they are confirmed by the locksmith
+    after you call request_quote. Do not invent prices or ETAs.
+    """
+    return _safe(
+        _client.search_locksmiths,
+        location=location,
+        service=service,
+        urgency=urgency,
+        budget=budget,
+        limit=limit,
+    )
+
+
+@mcp.tool()
+def get_locksmith(locksmith_id: str) -> dict:
+    """Get the full profile for one locksmith by id (from search_locksmiths).
+
+    Returns name, city/state, services, service-area ZIPs, rating, review count,
+    verification note, phone, and profile URL.
+    """
+    return _safe(_client.get_locksmith, locksmith_id=locksmith_id)
+
+
+@mcp.tool()
+def request_quote(
+    locksmith_id: str,
+    name: str,
+    phone: str = "",
+    email: str = "",
+    zip: str = "",
+    service: str = "lockout",
+    details: str = "",
+    urgency: str = "",
+) -> dict:
+    """Create a lead: ask a specific locksmith for a quote.
+
+    ONLY call this when the user has chosen a provider and wants to be contacted —
+    it sends a real request to the locksmith. Provide a phone (preferred) or email
+    so the locksmith can reach the customer. Returns a reference id (HL-####); the
+    locksmith confirms availability, price, and ETA directly.
+
+    Args:
+        locksmith_id: id from search_locksmiths / get_locksmith.
+        name:         Customer name.
+        phone:        Customer phone (preferred). Phone OR email is required.
+        email:        Customer email (alternative to phone).
+        zip:          5-digit ZIP of the job (improves routing/records).
+        service:      Job type, e.g. "lockout", "automotive".
+        details:      Free-text description of the job.
+        urgency:      e.g. "emergency", "today".
+    """
+    return _safe(
+        _client.request_quote,
+        locksmith_id=locksmith_id,
+        name=name,
+        phone=phone,
+        email=email,
+        zip=zip,
+        service=service,
+        details=details,
+        urgency=urgency,
+        agent="mcp",
+    )
+
+
+@mcp.tool()
+def book_job(
+    locksmith_id: str,
+    name: str,
+    phone: str = "",
+    email: str = "",
+    zip: str = "",
+    service: str = "lockout",
+    preferred_time: str = "",
+    details: str = "",
+    urgency: str = "",
+) -> dict:
+    """Create a booking request with a specific locksmith (firmer than request_quote).
+
+    ONLY call when the user wants to book a job — it sends a real request. Provide a
+    phone (preferred) or email. `preferred_time` is the requested window, e.g.
+    "today 3-5pm". This is a booking REQUEST, not a guaranteed appointment; the
+    locksmith confirms the time, price, and ETA. Returns a reference id (HL-####).
+    """
+    return _safe(
+        _client.book_job,
+        locksmith_id=locksmith_id,
+        name=name,
+        phone=phone,
+        email=email,
+        zip=zip,
+        service=service,
+        preferred_time=preferred_time,
+        details=details,
+        urgency=urgency,
+        agent="mcp",
+    )
+
+
+@mcp.tool()
+def check_availability(locksmith_id: str = "", location: str = "") -> dict:
+    """Check coverage for one provider (locksmith_id) or an area (location: ZIP or city).
+
+    Returns whether the area is served, how many vetted providers cover it, and how many
+    offer 24/7 emergency service. Live availability is confirmed at request_quote — this
+    does not return a real-time "available now" status, so don't imply one.
+    """
+    return _safe(_client.check_availability, locksmith_id=locksmith_id, location=location)
+
+
+@mcp.tool()
+def get_eta(location: str) -> dict:
+    """Get an ETA proxy for a location (ZIP or city).
+
+    eta_minutes is null — HireLocksmiths does not pre-list ETAs. The tool returns the
+    number of vetted providers nearby and whether 24/7 emergency coverage exists (usually
+    fastest). For a real ETA, call request_quote and the locksmith confirms it directly.
+    Never invent a number of minutes.
+    """
+    return _safe(_client.get_eta, location=location)
+
+
+def main() -> None:
+    transport = os.environ.get("MCP_TRANSPORT", "stdio")
+    if transport in ("streamable-http", "sse"):
+        # Hosted/remote mode for marketplaces and high-volume agent callers.
+        # Honor $PORT (Render/Railway/Heroku inject it); fall back to MCP_PORT, then 8000.
+        mcp.settings.port = int(os.environ.get("PORT") or os.environ.get("MCP_PORT") or "8000")
+        mcp.settings.host = os.environ.get("MCP_HOST", "0.0.0.0")
+        mcp.run(transport=transport)
+    else:
+        mcp.run()  # stdio
+
+
+if __name__ == "__main__":
+    main()

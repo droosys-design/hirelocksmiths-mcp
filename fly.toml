@@ -1,0 +1,30 @@
+# Fly.io — host the HireLocksmiths MCP server (streamable-HTTP).
+#
+# From agent-api/mcp-server:
+#   fly launch --no-deploy --copy-config --name hirelocksmiths-mcp   # creates the app
+#   fly deploy                                                       # builds Dockerfile + ships
+#
+# Fly does not inject $PORT, so we pin MCP_PORT and match internal_port to it.
+
+app = "hirelocksmiths-mcp"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  MCP_TRANSPORT = "streamable-http"
+  MCP_HOST = "0.0.0.0"
+  MCP_PORT = "8080"
+  HL_API_BASE = "https://hirelocksmiths.com"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 1      # keep 1 warm so agents don't hit a cold start; set 0 to save cost
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

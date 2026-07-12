@@ -1,0 +1,27 @@
+# Render Blueprint — host the HireLocksmiths MCP server (streamable-HTTP).
+#
+# Two ways to use this:
+#  A) Deploy a pre-built image (no GitHub repo needed): push the Docker image
+#     (see DEPLOY_MCP.md), then Render Dashboard → New → Web Service → "Deploy an
+#     existing image" and paste the image URL. Set the env vars below.
+#  B) Blueprint from a connected repo: put this file at the repo root (or set
+#     rootDir), then Render Dashboard → New → Blueprint.
+#
+# Render injects $PORT automatically and server.py now honors it — do NOT hardcode a port.
+
+services:
+  - type: web
+    name: hirelocksmiths-mcp
+    runtime: image
+    image:
+      url: docker.io/REPLACE-DOCKERHUB-USER/hirelocksmiths-mcp:1.5.0
+    plan: starter          # $7/mo, always-on. "free" works but cold-starts (bad for agents).
+    region: oregon
+    autoDeploy: false
+    envVars:
+      - key: MCP_TRANSPORT
+        value: streamable-http
+      - key: MCP_HOST
+        value: 0.0.0.0
+      - key: HL_API_BASE
+        value: https://hirelocksmiths.com

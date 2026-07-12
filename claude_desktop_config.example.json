@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "hirelocksmiths": {
+      "command": "python3",
+      "args": ["/ABSOLUTE/PATH/TO/agent-api/mcp-server/server.py"],
+      "env": {
+        "HL_API_BASE": "https://hirelocksmiths.com"
+      }
+    }
+  }
+}
