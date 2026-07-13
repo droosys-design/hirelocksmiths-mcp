@@ -193,6 +193,36 @@ def main() -> None:
         # Honor $PORT (Render/Railway/Heroku inject it); fall back to MCP_PORT, then 8000.
         mcp.settings.port = int(os.environ.get("PORT") or os.environ.get("MCP_PORT") or "8000")
         mcp.settings.host = os.environ.get("MCP_HOST", "0.0.0.0")
+
+        # The MCP SDK's DNS-rebinding protection rejects any Host header that
+        # isn't explicitly allowlisted once transport_security is non-default on
+        # the installed SDK version — allowlist the public hostname(s) so real
+        # requests through Render/Fly's proxy aren't 421'd. Server has no secrets
+        # and no cookies/session auth, so this is low-risk to keep permissive.
+        from mcp.server.transport_security import TransportSecuritySettings
+
+        allowed_hosts = ["127.0.0.1", "127.0.0.1:*", "localhost", "localhost:*"]
+        # Render auto-injects this for every web service.
+        render_host = os.environ.get("RENDER_EXTERNAL_HOSTNAME")
+        if render_host:
+            allowed_hosts.append(render_host)
+        # Fly injects FLY_APP_NAME; the public host is <app>.fly.dev.
+        fly_app = os.environ.get("FLY_APP_NAME")
+        if fly_app:
+            allowed_hosts.append(f"{fly_app}.fly.dev")
+        # Manual override/extra hosts, comma-separated.
+        extra_hosts = os.environ.get("MCP_ALLOWED_HOSTS", "")
+        allowed_hosts.extend(h.strip() for h in extra_hosts.split(",") if h.strip())
+        # Known-good fallback so the shipped Render service works even if
+        # RENDER_EXTERNAL_HOSTNAME is ever unset.
+        allowed_hosts.append("hirelocksmiths-mcp.onrender.com")
+
+        mcp.settings.transport_security = TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=allowed_hosts,
+            allowed_origins=[],  # requests without an Origin header (all non-browser MCP clients) pass regardless
+        )
+
         mcp.run(transport=transport)
     else:
         mcp.run()  # stdio
