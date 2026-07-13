@@ -11,20 +11,6 @@
       "url": "https://hirelocksmiths-mcp.onrender.com/mcp"
     }
   ],
-  "packages": [
-    {
-      "registryType": "oci",
-      "identifier": "docker.io/REPLACE-WITH-YOUR-DOCKERHUB-USER/hirelocksmiths-mcp:1.5.0",
-      "transport": { "type": "stdio" },
-      "environmentVariables": [
-        {
-          "name": "HL_API_BASE",
-          "description": "HireLocksmiths site base URL",
-          "default": "https://hirelocksmiths.com"
-        }
-      ]
-    }
-  ],
   "_meta": {
     "io.modelcontextprotocol.registry/publisher-provided": {
       "tool": "hirelocksmiths-agent-api",
