@@ -15,6 +15,22 @@ and request a quote.
 | `book_job(locksmith_id, name, phone?, email?, zip?, service?, preferred_time?, details?, urgency?)` | Booking-intent lead (firmer than a quote). Confirmed by the locksmith — not a guaranteed appointment. |
 | `check_availability(locksmith_id? , location?)` | Coverage signal: area served, provider count, 24/7 emergency depth. |
 | `get_eta(location)` | Coverage/emergency proxy. `eta_minutes` is null — a live ETA comes from the locksmith at quote time. |
+| `list_membership_products(city?)` | **1.6.0** — for locksmith businesses: the live catalog (listing + add-ons, prices, billing, `checkout_url`) from `/agent/products` (served by the `hl-agent-layer` plugin); with a city slug, that city's listing count + whether the Own-Your-City slot is open. No agent-side payment — hand over the link. |
+
+**1.6.1 (2026-10-07):** `requirements.txt` pins `mcp>=1.10,<2` — mcp 2.x removed `mcp.server.fastmcp`, so an unpinned rebuild (Render rebuilds on every push) fails to import. Also `stateless_http=True` — no server-side session per client. Fixes the memory growth that OOM-restarted the Render instance (512 MB) on 2026-10-07; nothing in the tools needs a session.
+
+**1.6.0 (2026-09-21):** every tool now carries MCP `annotations` (`title`, `readOnlyHint`,
+`destructiveHint`, `idempotentHint`, `openWorldHint`) — required by the Claude Connectors
+Directory and the ChatGPT Plugins review; the server publishes `instructions` (the
+honest-data rules) and `website_url` (https://hirelocksmiths.com/for-ai-agents/). Reads and
+writes are separate tools by design; the two write tools create a lead and nothing else.
+
+**Redeploy:** commit + push this folder to `github.com/droosys-design/hirelocksmiths-mcp`
+(Render's GitHub App auto-deploys `hirelocksmiths-mcp`). Then re-publish to the registry:
+`mcp-publisher login dns --domain hirelocksmiths.com --private-key <hex from ../MCP_PUBLISHER_KEYS.txt>`
+→ `mcp-publisher publish server.json` (version is 1.6.0; versions are immutable, bump to
+re-publish). Then tick **Tools → AI Agents → "MCP server 1.6 deployed"** in wp-admin so
+/for-ai-agents/ and llms.txt list the seventh tool.
 
 To list this server on the official MCP registry, Apify, and MCPize, see
 [`../PUBLISHING.md`](../PUBLISHING.md) and the manifest [`server.json`](./server.json).

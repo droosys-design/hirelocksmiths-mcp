@@ -2,9 +2,9 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "com.hirelocksmiths/locksmith-finder",
   "title": "HireLocksmiths — Locksmith Finder",
-  "description": "Find a vetted, licensed U.S. locksmith and request a quote or booking. Tools: search_locksmiths, get_locksmith, request_quote, book_job, check_availability, get_eta. Price/ETA are confirmed by the locksmith at quote time (never fabricated).",
+  "description": "Find a vetted U.S. locksmith, request a quote or booking; products for locksmith businesses.",
   "websiteUrl": "https://hirelocksmiths.com",
-  "version": "1.5.0",
+  "version": "1.6.1",
   "remotes": [
     {
       "type": "streamable-http",
@@ -14,7 +14,7 @@
   "_meta": {
     "io.modelcontextprotocol.registry/publisher-provided": {
       "tool": "hirelocksmiths-agent-api",
-      "version": "1.5.0",
+      "version": "1.6.1",
       "openapi": "https://hirelocksmiths.com/wp-json/hl/v1/agent/openapi.json",
       "llms_txt": "https://hirelocksmiths.com/llms.txt"
     }

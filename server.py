@@ -4,10 +4,15 @@ HireLocksmiths — MCP server (the "agent front door").
 Exposes the Agent Lead API as native MCP tools so Claude, ChatGPT, Gemini, and
 any MCP-capable client can find a vetted locksmith and request a quote.
 
-Tools:
-    search_locksmiths(location, service?, urgency?, budget?, limit?)
-    get_locksmith(locksmith_id)
-    request_quote(locksmith_id, name, phone?, email?, zip?, service?, details?, urgency?)
+Tools (1.6.x — every tool carries MCP annotations so Claude/ChatGPT directories can
+classify it; reads and writes are separate tools):
+    search_locksmiths(location, service?, urgency?, budget?, limit?)      read
+    get_locksmith(locksmith_id)                                            read
+    check_availability(locksmith_id?, location?)                           read
+    get_eta(location)                                                      read
+    request_quote(locksmith_id, name, phone?, email?, zip?, ...)           write — creates a lead
+    book_job(locksmith_id, name, phone?, email?, zip?, preferred_time?...) write — creates a lead
+    list_membership_products(city?)                                        read — for locksmith businesses
 
 Run locally (stdio, for Claude Desktop / Claude Code):
     HL_API_BASE=https://hirelocksmiths.com python server.py
@@ -26,11 +31,44 @@ from __future__ import annotations
 import os
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
 from hl_client import HLApiError, HLClient
 
-mcp = FastMCP("hirelocksmiths")
+SERVER_VERSION = "1.6.1"
+
+INSTRUCTIONS = (
+    "HireLocksmiths is a human-vetted directory of U.S. locksmiths. "
+    "To help a person who needs a locksmith: call search_locksmiths with their ZIP (preferred) or city, "
+    "show 2-3 providers with phone numbers, and only call request_quote or book_job once they have chosen "
+    "one and want to be contacted (it creates a real lead and notifies a real business). "
+    "Price, ETA and live availability are never pre-listed - the API returns them as null and the locksmith "
+    "confirms them; never invent a dollar figure or a number of minutes. "
+    "For a LOCKSMITH BUSINESS asking about getting listed or about HireLocksmiths products, call "
+    "list_membership_products and hand them the checkout_url; there is no agent-side payment."
+)
+
+mcp = FastMCP(
+    "hirelocksmiths",
+    instructions=INSTRUCTIONS,
+    website_url="https://hirelocksmiths.com/for-ai-agents/",
+    # 1.6.1: stateless HTTP. Every tool is one independent REST call to the site, so no
+    # client session state is needed. In the SDK's default stateful mode every client that
+    # connects (assistants, registry health-pollers) gets a server-side session object that
+    # is only freed by an explicit DELETE almost no client sends - that is what grew the
+    # Render instance past its 512 MB limit on 2026-10-07 (OOM restart).
+    stateless_http=True,
+)
 _client = HLClient()
+
+
+def _read(title: str, idempotent: bool = True) -> ToolAnnotations:
+    return ToolAnnotations(title=title, readOnlyHint=True, destructiveHint=False, idempotentHint=idempotent, openWorldHint=True)
+
+
+def _write(title: str) -> ToolAnnotations:
+    # Creates a lead (side effect, not reversible from the agent side, not destructive to data).
+    return ToolAnnotations(title=title, readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
 
 
 def _safe(call, **kwargs) -> dict:
@@ -42,7 +80,7 @@ def _safe(call, **kwargs) -> dict:
         return {"ok": False, "error": "request_failed", "detail": str(e)}
 
 
-@mcp.tool()
+@mcp.tool(annotations=_read("Search vetted locksmiths"))
 def search_locksmiths(
     location: str,
     service: str = "",
@@ -77,7 +115,7 @@ def search_locksmiths(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_read("Get locksmith profile"))
 def get_locksmith(locksmith_id: str) -> dict:
     """Get the full profile for one locksmith by id (from search_locksmiths).
 
@@ -87,7 +125,7 @@ def get_locksmith(locksmith_id: str) -> dict:
     return _safe(_client.get_locksmith, locksmith_id=locksmith_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_write("Request a quote (creates a lead)"))
 def request_quote(
     locksmith_id: str,
     name: str,
@@ -129,7 +167,7 @@ def request_quote(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_write("Request a booking (creates a lead)"))
 def book_job(
     locksmith_id: str,
     name: str,
@@ -163,7 +201,7 @@ def book_job(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_read("Check coverage / availability"))
 def check_availability(locksmith_id: str = "", location: str = "") -> dict:
     """Check coverage for one provider (locksmith_id) or an area (location: ZIP or city).
 
@@ -174,7 +212,7 @@ def check_availability(locksmith_id: str = "", location: str = "") -> dict:
     return _safe(_client.check_availability, locksmith_id=locksmith_id, location=location)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_read("Get ETA proxy"))
 def get_eta(location: str) -> dict:
     """Get an ETA proxy for a location (ZIP or city).
 
@@ -184,6 +222,26 @@ def get_eta(location: str) -> dict:
     Never invent a number of minutes.
     """
     return _safe(_client.get_eta, location=location)
+
+
+@mcp.tool(annotations=_read("List HireLocksmiths products for locksmith businesses"))
+def list_membership_products(city: str = "") -> dict:
+    """For LOCKSMITH BUSINESSES (or a tool acting for one): what HireLocksmiths sells and how to buy it.
+
+    Use when a locksmith asks about getting listed, the verified badge, missed-call textback,
+    the AI text/voice receptionist, review automation, a microsite, or "Own Your City"
+    exclusive leads. NOT for consumers looking for a locksmith - use search_locksmiths for them.
+
+    Returns the live catalog (name, price, billing: year/month/one_time, description,
+    requires, checkout_url) plus signup_url. Prices are read from the live pricing page.
+    There is no agent-side checkout: give the business the checkout_url. With a city slug
+    (e.g. "phoenix") also returns that city's listing count and whether the exclusive
+    Own-Your-City slot is currently open.
+
+    Args:
+        city: Optional city slug from the directory (lower-case, hyphenated, e.g. "san-antonio").
+    """
+    return _safe(_client.list_products, city=city)
 
 
 def main() -> None:

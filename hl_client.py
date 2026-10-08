@@ -8,6 +8,9 @@ The API lives in the WordPress plugin `hl-directory` (agent-api.php):
     GET  {base}/wp-json/hl/v1/agent/search
     GET  {base}/wp-json/hl/v1/agent/locksmith/{id}
     POST {base}/wp-json/hl/v1/agent/quote
+    POST {base}/wp-json/hl/v1/agent/book
+    GET  {base}/wp-json/hl/v1/agent/availability | /eta
+    GET  {base}/wp-json/hl/v1/agent/products      (hl-agent-layer 1.0+)
 """
 
 from __future__ import annotations
@@ -38,7 +41,7 @@ class HLClient:
         base_url: str = DEFAULT_BASE,
         timeout: float = DEFAULT_TIMEOUT,
         transport: Optional[httpx.BaseTransport] = None,
-        user_agent: str = "hirelocksmiths-mcp/1.0",
+        user_agent: str = "hirelocksmiths-mcp/1.6",
     ):
         self.base_url = base_url.rstrip("/")
         self._prefix = f"{self.base_url}/wp-json/hl/v1/agent"
@@ -157,6 +160,16 @@ class HLClient:
         """Coverage/emergency proxy for a location. eta_minutes is null — a live ETA
         comes from the locksmith after request_quote."""
         resp = self._client.get(f"{self._prefix}/eta", params={"location": location})
+        return self._unwrap(resp)
+
+    def list_products(self, city: str = "") -> dict:
+        """What HireLocksmiths sells to LOCKSMITH BUSINESSES (listing + add-ons), with
+        checkout links. Optional city slug adds that city's listing count and whether
+        its exclusive (Own Your City) slot is open. Served by hl-agent-layer."""
+        params: dict[str, Any] = {}
+        if city:
+            params["city"] = city
+        resp = self._client.get(f"{self._prefix}/products", params=params)
         return self._unwrap(resp)
 
     def close(self) -> None:
