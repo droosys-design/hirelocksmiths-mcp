@@ -61,6 +61,11 @@ def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"covered": True, "providers_nearby": 4, "emergency_capable": 2})
     if p == f"{PREFIX}/eta":
         return httpx.Response(200, json={"eta_minutes": None, "providers_nearby": 4, "emergency_coverage": True})
+    if p == f"{PREFIX}/products":
+        out = {"products": [{"key": "listing", "price": 29, "billing": "year", "checkout_url": "https://example.test/join-network/"}], "signup_url": "https://example.test/join-network/"}
+        if request.url.params.get("city") == "phoenix":
+            out["city"] = {"slug": "phoenix", "listed_locksmiths": 2, "exclusive_slot": "open"}
+        return httpx.Response(200, json=out)
     return httpx.Response(404, json={"error": "no_route"})
 
 
@@ -176,6 +181,30 @@ def test_get_eta_returns_null_minutes():
     assert seen["params"]["location"] == "phoenix"
     assert out["eta_minutes"] is None      # never fabricated
     assert out["emergency_coverage"] is True
+    c.close()
+
+
+def test_list_products_without_city():
+    c = make_client()
+    out = c.list_products()
+    assert seen["path"] == f"{PREFIX}/products"
+    assert "city" not in seen["params"]
+    assert out["products"][0]["checkout_url"].endswith("/join-network/")
+    assert "city" not in out
+    c.close()
+
+
+def test_list_products_with_city():
+    c = make_client()
+    out = c.list_products(city="phoenix")
+    assert seen["params"]["city"] == "phoenix"
+    assert out["city"]["exclusive_slot"] == "open"
+    c.close()
+
+
+def test_user_agent_is_versioned():
+    c = make_client()
+    assert c._client.headers["User-Agent"] == "hirelocksmiths-mcp/1.6"
     c.close()
 
 
