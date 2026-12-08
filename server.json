@@ -2,9 +2,9 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "com.hirelocksmiths/locksmith-finder",
   "title": "HireLocksmiths — Locksmith Finder",
-  "description": "Find a vetted U.S. locksmith, request a quote or booking; products for locksmith businesses.",
+  "description": "Find a listed U.S. locksmith with its last check date, request a quote; products for locksmiths.",
   "websiteUrl": "https://hirelocksmiths.com",
-  "version": "1.6.1",
+  "version": "1.6.4",
   "remotes": [
     {
       "type": "streamable-http",
@@ -14,7 +14,7 @@
   "_meta": {
     "io.modelcontextprotocol.registry/publisher-provided": {
       "tool": "hirelocksmiths-agent-api",
-      "version": "1.6.1",
+      "version": "1.6.4",
       "openapi": "https://hirelocksmiths.com/wp-json/hl/v1/agent/openapi.json",
       "llms_txt": "https://hirelocksmiths.com/llms.txt"
     }

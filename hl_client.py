@@ -11,6 +11,8 @@ The API lives in the WordPress plugin `hl-directory` (agent-api.php):
     POST {base}/wp-json/hl/v1/agent/book
     GET  {base}/wp-json/hl/v1/agent/availability | /eta
     GET  {base}/wp-json/hl/v1/agent/products      (hl-agent-layer 1.0+)
+    GET  {base}/wp-json/hl/v1/agent/products/{key} (hl-agent-layer 1.0.8+)
+    POST {base}/wp-json/hl/v1/agent/checkout      (hl-agent-layer 1.0.8+)
 """
 
 from __future__ import annotations
@@ -22,6 +24,35 @@ import httpx
 
 DEFAULT_BASE = os.environ.get("HL_API_BASE", "https://hirelocksmiths.com").rstrip("/")
 DEFAULT_TIMEOUT = float(os.environ.get("HL_API_TIMEOUT", "15"))
+
+
+def _scrub_listing(rec: Any) -> Any:
+    """1.6.1: never relay the retired `verified` flag.
+
+    The 11-16 site build replaces it with `phone_verified` (true only after the owner
+    confirmed a code sent to the listed phone) and `checked_date` (YYYY-MM-DD or null).
+    An older site response may still carry `verified`; drop it and do NOT turn it into
+    phone_verified. Missing new fields are filled honestly: phone_verified=False,
+    checked_date=None.
+    """
+    if isinstance(rec, dict):
+        rec.pop("verified", None)
+        rec.setdefault("phone_verified", False)
+        rec.setdefault("checked_date", None)
+        rec["phone_verified"] = bool(rec["phone_verified"])
+    return rec
+
+
+def _scrub_payload(payload: Any) -> Any:
+    """Apply _scrub_listing to a locksmith profile or to search/list results."""
+    if not isinstance(payload, dict):
+        return payload
+    for key in ("results", "businesses", "locksmiths"):
+        if isinstance(payload.get(key), list):
+            payload[key] = [_scrub_listing(r) for r in payload[key]]
+    if "id" in payload and "name" in payload:
+        _scrub_listing(payload)
+    return payload
 
 
 class HLApiError(RuntimeError):
@@ -70,7 +101,7 @@ class HLClient:
         budget: str = "",
         limit: int = 5,
     ) -> dict:
-        """Search vetted locksmiths. `location` is a 5-digit ZIP or a US city name."""
+        """Search listed locksmiths. `location` is a 5-digit ZIP or a US city name."""
         params: dict[str, Any] = {"location": location}
         if service:
             params["service"] = service
@@ -81,12 +112,12 @@ class HLClient:
         if limit:
             params["limit"] = int(limit)
         resp = self._client.get(f"{self._prefix}/search", params=params)
-        return self._unwrap(resp)
+        return _scrub_payload(self._unwrap(resp))
 
     def get_locksmith(self, locksmith_id: str) -> dict:
         """Full profile for one locksmith by its public id (e.g. 'l3420')."""
         resp = self._client.get(f"{self._prefix}/locksmith/{locksmith_id}")
-        return self._unwrap(resp)
+        return _scrub_payload(self._unwrap(resp))
 
     def request_quote(
         self,
@@ -170,6 +201,20 @@ class HLClient:
         if city:
             params["city"] = city
         resp = self._client.get(f"{self._prefix}/products", params=params)
+        return self._unwrap(resp)
+
+    def get_product(self, key: str) -> dict:
+        """One product for locksmith businesses: what it is, how it works, price, what it
+        requires, how to buy, questions and answers. `key` is a product key from
+        list_products (e.g. 'ai_voice') or its page slug. Served by hl-agent-layer 1.0.8+."""
+        resp = self._client.get(f"{self._prefix}/products/{key}")
+        return self._unwrap(resp)
+
+    def start_checkout(self, product: str, email: str, agent: str = "ai-agent") -> dict:
+        """Ask the site to email a member their own checkout link for one product.
+        Never charges anything and never returns the link. Served by hl-agent-layer 1.0.8+."""
+        body = {"product": product, "email": email, "agent": agent}
+        resp = self._client.post(f"{self._prefix}/checkout", json=body)
         return self._unwrap(resp)
 
     def close(self) -> None:

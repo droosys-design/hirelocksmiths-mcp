@@ -2,20 +2,28 @@
 
 Makes the HireLocksmiths directory callable by AI assistants. Wraps the
 **Agent Lead API** (the `hl-directory` WordPress plugin, `agent-api.php`) so
-Claude, ChatGPT, Gemini, and any MCP-capable client can find a vetted locksmith
+Claude, ChatGPT, Gemini, and any MCP-capable client can find a listed locksmith
 and request a quote.
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
-| `search_locksmiths(location, service?, urgency?, budget?, limit?)` | Ranked list of vetted locksmiths near a ZIP or city. |
+| `search_locksmiths(location, service?, urgency?, budget?, limit?)` | Ranked list of listed locksmiths near a ZIP or city. |
 | `get_locksmith(locksmith_id)` | Full profile for one provider. |
-| `request_quote(locksmith_id, name, phone?, email?, zip?, service?, details?, urgency?)` | Creates a **lead** and notifies the locksmith. The billable event. |
+| `request_quote(locksmith_id, name, phone?, email?, zip?, service?, details?, urgency?)` | Creates a **lead** and notifies the locksmith (destructiveHint true since 1.6.3). |
 | `book_job(locksmith_id, name, phone?, email?, zip?, service?, preferred_time?, details?, urgency?)` | Booking-intent lead (firmer than a quote). Confirmed by the locksmith — not a guaranteed appointment. |
 | `check_availability(locksmith_id? , location?)` | Coverage signal: area served, provider count, 24/7 emergency depth. |
 | `get_eta(location)` | Coverage/emergency proxy. `eta_minutes` is null — a live ETA comes from the locksmith at quote time. |
-| `list_membership_products(city?)` | **1.6.0** — for locksmith businesses: the live catalog (listing + add-ons, prices, billing, `checkout_url`) from `/agent/products` (served by the `hl-agent-layer` plugin); with a city slug, that city's listing count + whether the Own-Your-City slot is open. No agent-side payment — hand over the link. |
+| `list_membership_products(city?)` | Served on `/mcp` only, not on `/consumer/mcp` (1.6.3). **1.6.0** — for locksmith businesses: the live catalog (listing + add-ons, prices, billing, `checkout_url`) from `/agent/products` (served by the `hl-agent-layer` plugin); with a city slug, that city's listing count + whether the Own-Your-City slot is open. No agent-side payment — hand over the link. |
+
+**1.6.4 (2026-12-06):** two tools for locksmith businesses, on `/mcp` only (now nine tools; `/consumer/mcp` keeps six). `get_product(product)` returns one product in full from `/agent/products/{key}`. `start_checkout(product, email)` posts to `/agent/checkout`: the site emails the owner a one-time checkout link when that email has a member account; it charges nothing, never returns the link, and answers the same either way (`destructiveHint: true`, because an email cannot be unsent). Both need the site plugin `hl-agent-layer` 1.0.8; before that they return `api_error` 404. Instructions and `list_membership_products` no longer say there is no agent-side checkout. Tests: 23 client tests, 48 HTTP checks.
+
+**1.6.3 (2026-12-04):** directory-review fixes (seo/CONNECTOR_PACKETS_2026-12-04.md §7). `request_quote` and `book_job` are now `destructiveHint: true` (a lead text to a business cannot be unsent). New HTTP endpoints: `/consumer/mcp` serves the six consumer tools without `list_membership_products` (for the ChatGPT app; `/mcp` is unchanged with all seven), and `GET /.well-known/openai-apps-challenge` returns env `OPENAI_APPS_CHALLENGE` as plain text (404 when unset). `initialize` now reports serverInfo version 1.6.3 instead of the SDK's number. Tool descriptions state facts instead of "do not / never" lines. Every HTTP request prints one `hl-mcp-req {json}` line to stdout (path, status, User-Agent, JSON-RPC method, clientInfo on initialize, tool name on tools/call; no IP, no arguments, no customer data); uvicorn's own access log (which includes IPs) is off. `requirements.txt` floor raised to `mcp>=1.30` (tested on 1.30.0). Tests: `tests/test_server_http.py`.
+
+**1.6.2 (2026-11-25):** wording per owner decision D1 A: the instructions and tool text say a listing is *checked*, with the check date (`checked_date`, shown on the site as "Checked <Month YYYY>"; null = not checked yet), and never describe providers as licensed, insured or endorsed. `get_locksmith` documents `claim_url` + `claim_steps` (added to every `/agent/locksmith/{id}` record by hl-agent-layer 1.0.6) and the instructions tell agents to hand them to a business that is already listed; `list_membership_products` documents `claim` and `refund_summary` (copied word for word from /refunds/). server.json 1.6.2. The site's OpenAPI spec lists `/agent/businesses`, `/agent/cities` and `/agent/products` once hl-agent-layer 1.0.6 is live. Push + registry steps: `release/AGENT_RELEASE_2026-11-26.md`.
+
+**1.6.1 (2026-11-17 addendum):** the server no longer relays `verified`; it passes `phone_verified` and `checked_date` (defaults false/null) and drops the old flag. Tool text no longer uses the retired trust words (licensed, the old verified badge).
 
 **1.6.1 (2026-10-07):** `requirements.txt` pins `mcp>=1.10,<2` — mcp 2.x removed `mcp.server.fastmcp`, so an unpinned rebuild (Render rebuilds on every push) fails to import. Also `stateless_http=True` — no server-side session per client. Fixes the memory growth that OOM-restarted the Render instance (512 MB) on 2026-10-07; nothing in the tools needs a session.
 
@@ -28,7 +36,7 @@ writes are separate tools by design; the two write tools create a lead and nothi
 **Redeploy:** commit + push this folder to `github.com/droosys-design/hirelocksmiths-mcp`
 (Render's GitHub App auto-deploys `hirelocksmiths-mcp`). Then re-publish to the registry:
 `mcp-publisher login dns --domain hirelocksmiths.com --private-key <hex from ../MCP_PUBLISHER_KEYS.txt>`
-→ `mcp-publisher publish server.json` (version is 1.6.0; versions are immutable, bump to
+→ `mcp-publisher publish server.json` (version is 1.6.2; versions are immutable, bump to
 re-publish). Then tick **Tools → AI Agents → "MCP server 1.6 deployed"** in wp-admin so
 /for-ai-agents/ and llms.txt list the seventh tool.
 
@@ -94,5 +102,8 @@ and error handling against the API's real response shapes.
 ## Honest-data contract
 
 Price, ETA, and live availability are **not** pre-listed — they are confirmed by
-the locksmith after `request_quote`. The tools never fabricate them. Every listed
-provider is human-vetted (`verified: true`); `featured` is the priority signal.
+the locksmith after `request_quote`. The tools never fabricate them. The old
+`verified` flag is retired and is stripped if an older site response still carries it.
+`phone_verified` is true only after the owner confirmed a code sent to the listed phone,
+`checked_date` is our last directory check (null = not checked), and `featured` means paid
+placement. Licensing and insurance are not checked.
