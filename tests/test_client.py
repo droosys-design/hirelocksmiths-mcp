@@ -276,13 +276,13 @@ def test_no_vetted_wording_anywhere_agents_read():
     assert "checked_date" in t and "last checked" in t
 
 
-def test_version_is_1_6_4_everywhere():
+def test_version_is_1_6_5_everywhere():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     man = json.load(open(os.path.join(here, "server.json"), encoding="utf-8"))
-    assert man["version"] == "1.6.4"
-    assert man["_meta"]["io.modelcontextprotocol.registry/publisher-provided"]["version"] == "1.6.4"
+    assert man["version"] == "1.6.6"
+    assert man["_meta"]["io.modelcontextprotocol.registry/publisher-provided"]["version"] == "1.6.6"
     assert len(man["description"]) <= 100  # registry limit
-    assert 'SERVER_VERSION = "1.6.4"' in _server_text()
+    assert 'SERVER_VERSION = "1.6.6"' in _server_text()
 
 
 
