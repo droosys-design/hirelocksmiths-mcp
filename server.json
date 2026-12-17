@@ -4,7 +4,7 @@
   "title": "HireLocksmiths — Locksmith Finder",
   "description": "Find a listed U.S. locksmith with its last check date, request a quote; products for locksmiths.",
   "websiteUrl": "https://hirelocksmiths.com",
-  "version": "1.6.4",
+  "version": "1.6.6",
   "remotes": [
     {
       "type": "streamable-http",
@@ -14,7 +14,7 @@
   "_meta": {
     "io.modelcontextprotocol.registry/publisher-provided": {
       "tool": "hirelocksmiths-agent-api",
-      "version": "1.6.4",
+      "version": "1.6.6",
       "openapi": "https://hirelocksmiths.com/wp-json/hl/v1/agent/openapi.json",
       "llms_txt": "https://hirelocksmiths.com/llms.txt"
     }

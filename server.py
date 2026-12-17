@@ -22,6 +22,14 @@ HTTP endpoints (MCP_TRANSPORT=streamable-http), since 1.6.3:
     Every HTTP request prints one JSON line to stdout (prefix "hl-mcp-req"): path, HTTP method,
     status, User-Agent, JSON-RPC method(s), clientInfo name/version on initialize and the tool name
     on tools/call. No IP address, no tool arguments, no customer data.
+    1.6.6: no paid placement in tool results (Anthropic directory policy, review of 2026-12-10).
+    search_locksmiths asks the site for up to 20 matches, drops the 'featured' (paid) flag and
+    orders by relevance only (newest directory check, then rating, then review count) before
+    cutting to the caller's limit; get_locksmith drops 'featured' too. Site pages are unchanged.
+    1.6.5: every FAILED write call (request_quote, book_job, start_checkout) prints one more JSON
+    line (prefix "hl-mcp-wp"): tool, locksmith_id, wp_status, wp_error (the site's error code
+    only, never its message), client_name, client_version, probe (true when the client matches a
+    known scripted tester or directory probe). No customer name, phone or email.
 
 Run locally (stdio, for Claude Desktop / Claude Code):
     HL_API_BASE=https://hirelocksmiths.com python server.py
@@ -38,10 +46,13 @@ Configuration (env):
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
+import re
 import sys
 import time
+from collections import OrderedDict
 from contextlib import AsyncExitStack, asynccontextmanager
 
 from mcp.server.fastmcp import FastMCP
@@ -49,7 +60,7 @@ from mcp.types import ToolAnnotations
 
 from hl_client import HLApiError, HLClient
 
-SERVER_VERSION = "1.6.4"
+SERVER_VERSION = "1.6.6"
 SERVER_NAME = "hirelocksmiths"
 WEBSITE_URL = "https://hirelocksmiths.com/for-ai-agents/"
 CHALLENGE_PATH = "/.well-known/openai-apps-challenge"
@@ -128,6 +139,185 @@ def _safe(call, **kwargs) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# 1.6.5: one log line per failed write call
+# ---------------------------------------------------------------------------
+
+WRITE_LOG_PREFIX = "hl-mcp-wp"
+_log_stream = None  # None = sys.stdout at call time (tests may set a stream)
+
+# Per-HTTP-request facts set by RequestLogMiddleware (User-Agent, clientInfo if the same body
+# carried an initialize). Tool functions run inside the request's task, so they can read it.
+_REQUEST_INFO: contextvars.ContextVar = contextvars.ContextVar("hl_request_info", default=None)
+
+# Stateless HTTP: a tools/call request carries no clientInfo (only initialize does, in an
+# earlier request). Remember the last initialize per User-Agent for 15 minutes so a failed
+# write can name the client. Keyed on the User-Agent only (no IP); at most 256 entries.
+_RECENT_INIT: "OrderedDict[str, tuple[str | None, str | None, float]]" = OrderedDict()
+_RECENT_INIT_TTL = 900.0
+_RECENT_INIT_MAX = 256
+
+# Scripted testers and directory probes. Sources: autopilot/runs/2026-12-16_0152_fix-agent-quote-404
+# /RESULT.md (python-httpx with clientInfo "mcp" 0.1.0 = bare Python MCP SDK, patchbay-audit, glimind,
+# mcpize, jishie) and seo/MCP_CLIENT_FILTER_2026-12-15.md rule 3 (directory / tester names).
+PROBE_CLIENT_NAMES = (
+    "patchbay", "glimind", "mcpize", "jishie",
+    "brickblue", "brick.blue", "kitscout", "mcpcheckup", "verifymcp", "rokmcp", "prong", "supermarket",
+    "mcp-index", "mcpyp", "faceabot", "pippdiscovery", "mcpbeat", "hostedmcp", "alalanet", "contextdog", "glama",
+)
+PROBE_UA_PREFIXES = ("python-httpx",)
+_SDK_DEFAULT_CLIENT = ("mcp", "0.1.0")  # the Python MCP SDK's default clientInfo
+
+
+def is_probe(client_name, client_version, ua) -> bool:
+    """True when the caller looks like a scripted tester or directory probe, not an assistant."""
+    name = (client_name or "").strip().lower()
+    ver = (client_version or "").strip()
+    agent = (ua or "").strip().lower()
+    if (name, ver) == _SDK_DEFAULT_CLIENT:
+        return True
+    if name and any(p in name for p in PROBE_CLIENT_NAMES):
+        return True
+    if agent and any(agent.startswith(p) for p in PROBE_UA_PREFIXES):
+        return True
+    if agent and any(p in agent for p in PROBE_CLIENT_NAMES):
+        return True
+    return False
+
+
+def _remember_init(ua, client, version) -> None:
+    key = (ua or "")[:200]
+    _RECENT_INIT[key] = (client, version, time.monotonic())
+    _RECENT_INIT.move_to_end(key)
+    while len(_RECENT_INIT) > _RECENT_INIT_MAX:
+        _RECENT_INIT.popitem(last=False)
+
+
+def _recent_init(ua):
+    hit = _RECENT_INIT.get((ua or "")[:200])
+    if hit and time.monotonic() - hit[2] <= _RECENT_INIT_TTL:
+        return hit[0], hit[1]
+    return None, None
+
+
+def _client_facts() -> dict:
+    """Who is calling: clientInfo from the MCP session (stdio), the same HTTP body, or the last
+    initialize with the same User-Agent (stateless HTTP); plus the User-Agent for the probe test."""
+    name = version = None
+    source = "none"
+    try:
+        cp = mcp.get_context().session.client_params
+        if cp is not None and getattr(cp, "clientInfo", None) is not None:
+            name, version, source = cp.clientInfo.name, cp.clientInfo.version, "session"
+    except Exception:
+        pass
+    info = _REQUEST_INFO.get() or {}
+    ua = info.get("ua")
+    if name is None and info.get("client"):
+        name, version, source = info.get("client"), info.get("client_version"), "request"
+    if name is None and ua is not None:
+        n, v = _recent_init(ua)
+        if n is not None:
+            name, version, source = n, v, "recent_initialize_same_ua"
+    return {"client_name": _clip(name, 80), "client_version": _clip(version, 40), "ua": ua, "client_source": source}
+
+
+_ID_OK = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
+_CODE_OK = re.compile(r"^[A-Za-z0-9_.:-]{1,60}$")
+_DIGITS7 = re.compile(r"\d{7,}")
+
+
+def _safe_id(v):
+    """A listing id as sent by the caller; anything that could be contact data is withheld."""
+    if v is None or v == "":
+        return None
+    s = str(v).strip()
+    if "@" in s or _DIGITS7.search(re.sub(r"[\s().+-]", "", s)) or not _ID_OK.match(s):
+        return "withheld"
+    return s
+
+
+def _wp_error_code(payload, status) -> str:
+    """The site's error code only (e.g. unknown_locksmith, contact_required), never its message."""
+    code = None
+    if isinstance(payload, dict):
+        code = payload.get("error") or payload.get("code")
+    if isinstance(code, str) and _CODE_OK.match(code):
+        return code
+    return f"http_{status}" if status else "unknown"
+
+
+def _log_write_failure(tool: str, locksmith_id, wp_status, wp_error: str, product=None) -> None:
+    facts = _client_facts()
+    line = {
+        "t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "v": SERVER_VERSION,
+        "tool": tool,
+        "locksmith_id": _safe_id(locksmith_id),
+        "wp_status": wp_status,
+        "wp_error": wp_error,
+        "client_name": facts["client_name"],
+        "client_version": facts["client_version"],
+        "probe": is_probe(facts["client_name"], facts["client_version"], facts["ua"]),
+        "client_source": facts["client_source"],
+    }
+    if product is not None:
+        line["product"] = _safe_id(product)
+    try:
+        print(WRITE_LOG_PREFIX + " " + json.dumps(line, separators=(",", ":")), file=_log_stream or sys.stdout, flush=True)
+    except Exception:
+        pass
+
+
+def _safe_write(tool: str, call, **kwargs) -> dict:
+    """_safe() for the three write tools, plus one stdout line when the call fails."""
+    locksmith_id = kwargs.get("locksmith_id")
+    product = kwargs.get("product")
+    try:
+        out = call(**kwargs)
+    except HLApiError as e:
+        _log_write_failure(tool, locksmith_id, e.status, _wp_error_code(e.payload, e.status), product)
+        return {"ok": False, "error": "api_error", "status": e.status, "detail": e.payload}
+    except Exception as e:  # network, parsing, etc.
+        _log_write_failure(tool, locksmith_id, None, "request_failed:" + type(e).__name__, product)
+        return {"ok": False, "error": "request_failed", "detail": str(e)}
+    if isinstance(out, dict) and out.get("ok") is False:
+        _log_write_failure(tool, locksmith_id, 200, _wp_error_code(out, 200), product)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 1.6.6: relevance-only ordering (no paid placement in tool results)
+# ---------------------------------------------------------------------------
+
+def _relevance_key(row: dict):
+    checked = row.get("checked_date") or ""
+    try:
+        rating = float(row.get("rating") or 0)
+    except (TypeError, ValueError):
+        rating = 0.0
+    try:
+        reviews = int(row.get("review_count") or 0)
+    except (TypeError, ValueError):
+        reviews = 0
+    return (str(checked), rating, reviews)
+
+
+def _relevance_only(out, limit: int):
+    """Drop the paid 'featured' flag and order results on relevance alone."""
+    if not isinstance(out, dict) or not isinstance(out.get("results"), list):
+        return out
+    rows = [r for r in out["results"] if isinstance(r, dict)]
+    for r in rows:
+        r.pop("featured", None)
+    rows.sort(key=_relevance_key, reverse=True)  # stable: ties keep the site's order
+    out["results"] = rows[:limit]
+    if "count" in out:
+        out["count"] = len(out["results"])
+    out["order"] = "relevance: most recently checked, then rating, then review count; no paid positions"
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Tool functions (registered on one or both servers below)
 # ---------------------------------------------------------------------------
 
@@ -140,9 +330,10 @@ def search_locksmiths(
 ) -> dict:
     """Find listed locksmiths near a U.S. ZIP code or city; each result shows the date HireLocksmiths last checked the listing.
 
-    Returns up to 20 (default 5) listed providers, featured (paid placement) first, with
-    id, name, city, services, rating, phone, profile URL and the flags phone_verified,
-    checked_date and featured. phone_verified is true only if the owner confirmed a code
+    Returns up to 20 (default 5) listed providers with id, name, city, services, rating,
+    phone, profile URL and the flags phone_verified and checked_date. Results are ordered
+    by relevance only (most recently checked first, then rating, then number of reviews);
+    no position is paid for. phone_verified is true only if the owner confirmed a code
     sent to the listed phone; checked_date is YYYY-MM-DD or null (not checked yet).
     Licensing and insurance are not checked. rating 0 means no reviews on file.
     The order is not a recommendation.
@@ -158,14 +349,19 @@ def search_locksmiths(
     price_range and eta_minutes are always null: the locksmith sets the price and
     arrival time after a request_quote.
     """
-    return _safe(
+    try:
+        want = max(1, min(20, int(limit or 5)))
+    except (TypeError, ValueError):
+        want = 5
+    out = _safe(
         _client.search_locksmiths,
         location=location,
         service=service,
         urgency=urgency,
         budget=budget,
-        limit=limit,
+        limit=20,
     )
+    return _relevance_only(out, want)
 
 
 def get_locksmith(locksmith_id: str) -> dict:
@@ -178,7 +374,10 @@ def get_locksmith(locksmith_id: str) -> dict:
     because the code goes to the listed phone. The licence field is null: licensing and
     insurance are not checked.
     """
-    return _safe(_client.get_locksmith, locksmith_id=locksmith_id)
+    out = _safe(_client.get_locksmith, locksmith_id=locksmith_id)
+    if isinstance(out, dict):
+        out.pop("featured", None)
+    return out
 
 
 def request_quote(
@@ -210,7 +409,8 @@ def request_quote(
         details:      Free-text description of the job.
         urgency:      e.g. "emergency", "today".
     """
-    return _safe(
+    return _safe_write(
+        "request_quote",
         _client.request_quote,
         locksmith_id=locksmith_id,
         name=name,
@@ -243,7 +443,8 @@ def book_job(
     preferred_time is the requested window, e.g. "today 3-5pm". Returns a reference id
     (HL-####).
     """
-    return _safe(
+    return _safe_write(
+        "book_job",
         _client.book_job,
         locksmith_id=locksmith_id,
         name=name,
@@ -338,7 +539,7 @@ def start_checkout(product: str, email: str) -> dict:
         product: Product key from list_membership_products, e.g. "ai_voice".
         email:   The email the business logs in to HireLocksmiths with.
     """
-    return _safe(_client.start_checkout, product=product, email=email, agent="mcp")
+    return _safe_write("start_checkout", _client.start_checkout, product=product, email=email, agent="mcp")
 
 
 # (function, annotations, on consumer path?) — order = tools/list order
@@ -451,9 +652,18 @@ class RequestLogMiddleware:
                 status["code"] = message.get("status")
             await send(message)
 
+        # 1.6.5: hand the User-Agent (and clientInfo, if this body is an initialize) to the tools,
+        # so a failed write call can name its client. Never the IP.
+        summary = _rpc_summary(body) if (body and len(body) <= self.MAX_PARSE) else {}
+        ua = headers.get("user-agent")
+        if summary.get("client") is not None:
+            _remember_init(ua, summary.get("client"), summary.get("client_version"))
+        token = _REQUEST_INFO.set({"ua": ua, "client": summary.get("client"), "client_version": summary.get("client_version")})
+
         try:
             await self.app(scope, replay if scope.get("method") == "POST" else receive, send_wrap)
         finally:
+            _REQUEST_INFO.reset(token)
             line = {
                 "t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "path": _clip(scope.get("path"), 100),
@@ -463,8 +673,7 @@ class RequestLogMiddleware:
                 "ua": _clip(headers.get("user-agent"), 200),
                 "v": SERVER_VERSION,
             }
-            if len(body) <= self.MAX_PARSE:
-                line.update(_rpc_summary(body))
+            line.update(summary)
             try:
                 print("hl-mcp-req " + json.dumps(line, separators=(",", ":")), file=self.stream, flush=True)
             except Exception:
